@@ -1,0 +1,32 @@
+name: Daily YouTube Shorts Uploader
+
+on:
+  schedule:
+    # Roz Subah 7:00 AM IST (01:30 UTC)
+    - cron: "30 1 * * *"
+    # Roz Shaam 7:00 PM IST (13:30 UTC)
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+
+jobs:
+  upload-short:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-auth google-api-python-client openai
+
+      - name: Run daily Short uploader
+        env:
+          PENDING_FOLDER_ID: ${{ secrets.PENDING_FOLDER_ID }}
+          UPLOADED_FOLDER_ID: ${{ secrets.UPLOADED_FOLDER_ID }}
+          AGENT_ROUTER_KEY: ${{ secrets.AGENT_ROUTER_KEY }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+        run: python uploader.py
