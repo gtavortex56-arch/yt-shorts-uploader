@@ -6,6 +6,7 @@ from openai import OpenAI
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload
 
 # IPv4 force taaki IPv6 timeout na aaye
@@ -41,6 +42,15 @@ ai_client = OpenAI(
 )
 
 
+def extract_response_text(res) -> str:
+    if isinstance(res, str):
+        return res
+    output_text = getattr(res, "output_text", None)
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text
+    return str(res)
+
+
 def generate_seo(filename: str) -> dict:
     clean_name = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ").strip()
     prompt = f"""
@@ -52,7 +62,7 @@ def generate_seo(filename: str) -> dict:
     """
     try:
         res = ai_client.responses.create(model="gpt-astra", input=prompt)
-        text = res.output_text.strip()
+        text = extract_response_text(res).strip()
         start = text.find("{")
         end = text.rfind("}") + 1
         data = json.loads(text[start:end])
@@ -128,51 +138,58 @@ def run() -> None:
     file_name = video["name"]
     local_path = "temp_short.mp4"
 
-    print(f"Downloading video from Drive: {file_name} (download_id={download_id}, shortcut={video['is_shortcut']})")
-    request = drive_service.files().get_media(fileId=download_id, supportsAllDrives=True)
-    with io.FileIO(local_path, "wb") as fh:
-        downloader = MediaIoBaseDownload(fh, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
+    try:
+        print(
+            f"Downloading video from Drive: {file_name} "
+            f"(download_id={download_id}, shortcut={video['is_shortcut']})"
+        )
+        request = drive_service.files().get_media(fileId=download_id, supportsAllDrives=True)
+        with io.FileIO(local_path, "wb") as fh:
+            downloader = MediaIoBaseDownload(fh, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
 
-    print("Generating title and description via GPT Astra...")
-    seo = generate_seo(file_name)
-    print(f"Title: {seo['title']}")
+        print("Generating title and description via GPT Astra...")
+        seo = generate_seo(file_name)
+        print(f"Title: {seo['title']}")
 
-    print("Uploading video to YouTube...")
-    body = {
-        "snippet": {
-            "title": seo["title"],
-            "description": seo["description"],
-            "categoryId": "22",
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False,
-        },
-    }
+        print("Uploading video to YouTube...")
+        body = {
+            "snippet": {
+                "title": seo["title"],
+                "description": seo["description"],
+                "categoryId": "22",
+            },
+            "status": {
+                "privacyStatus": "public",
+                "selfDeclaredMadeForKids": False,
+            },
+        }
 
-    media = MediaFileUpload(local_path, chunksize=-1, resumable=True)
-    yt_response = (
-        youtube_service.videos()
-        .insert(part="snippet,status", body=body, media_body=media)
-        .execute()
-    )
-    print(f"Uploaded successfully! YouTube Video ID: {yt_response['id']}")
+        media = MediaFileUpload(local_path, chunksize=-1, resumable=True)
+        yt_response = (
+            youtube_service.videos()
+            .insert(part="snippet,status", body=body, media_body=media)
+            .execute()
+        )
+        print(f"Uploaded successfully! YouTube Video ID: {yt_response['id']}")
 
-    # Shortcut ya file ko 'Uploaded' folder mein move karna
-    drive_service.files().update(
-        fileId=move_id,
-        addParents=UPLOADED_FOLDER_ID,
-        removeParents=PENDING_FOLDER_ID,
-        fields="id, parents",
-        supportsAllDrives=True,
-    ).execute()
-    print("Moved item to Uploaded folder.")
-
-    if os.path.exists(local_path):
-        os.remove(local_path)
+        # Shortcut ya file ko 'Uploaded' folder mein move karne ki koshish
+        try:
+            drive_service.files().update(
+                fileId=move_id,
+                addParents=UPLOADED_FOLDER_ID,
+                removeParents=PENDING_FOLDER_ID,
+                fields="id, parents",
+                supportsAllDrives=True,
+            ).execute()
+            print("Moved item to Uploaded folder.")
+        except HttpError as move_err:
+            print(f"Warning: Could not move item in Drive (insufficient permission): {move_err}")
+    finally:
+        if os.path.exists(local_path):
+            os.remove(local_path)
 
 
 if __name__ == "__main__":
