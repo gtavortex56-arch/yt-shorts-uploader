@@ -9,6 +9,8 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload
 
+UPLOADED_IDS_FILE = "uploaded_ids.json"
+
 # IPv4 force taaki IPv6 timeout na aaye
 _orig_getaddrinfo = socket.getaddrinfo
 
@@ -40,6 +42,33 @@ ai_client = OpenAI(
     base_url="https://agentrouter.org/v1",
     default_headers={"user-agent": "RooCode/3.10.0"},
 )
+
+
+def load_uploaded_ids(filepath: str = UPLOADED_IDS_FILE) -> list[str]:
+    if not os.path.exists(filepath):
+        return []
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [str(x) for x in data if x]
+        return []
+    except Exception as exc:
+        print(f"Warning: Could not read {filepath}: {exc}")
+        return []
+
+
+def save_uploaded_ids(ids_list: list[str], filepath: str = UPLOADED_IDS_FILE) -> None:
+    seen = set()
+    ordered = []
+    for item_id in ids_list:
+        val = str(item_id).strip()
+        if val and val not in seen:
+            seen.add(val)
+            ordered.append(val)
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(ordered, f, indent=2)
+        f.write("\n")
 
 
 def extract_response_text(res) -> str:
@@ -106,6 +135,9 @@ def resolve_video_item(item: dict) -> dict | None:
 
 
 def run() -> None:
+    uploaded_ids = load_uploaded_ids()
+    uploaded_set = set(uploaded_ids)
+
     query = f"'{PENDING_FOLDER_ID}' in parents and trashed = false"
     results = (
         drive_service.files()
@@ -125,12 +157,16 @@ def run() -> None:
     video = None
     for item in all_items:
         resolved = resolve_video_item(item)
-        if resolved:
-            video = resolved
-            break
+        if not resolved:
+            continue
+        if resolved["download_id"] in uploaded_set or resolved["move_id"] in uploaded_set:
+            print(f"Skipping already uploaded item: {resolved['name']} ({resolved['download_id']})")
+            continue
+        video = resolved
+        break
 
     if not video:
-        print("YT_Shorts_Queue folder mein koi video nahi bacha.")
+        print("YT_Shorts_Queue folder mein koi nayi video nahi bachi.")
         return
 
     download_id = video["download_id"]
@@ -174,6 +210,10 @@ def run() -> None:
             .execute()
         )
         print(f"Uploaded successfully! YouTube Video ID: {yt_response['id']}")
+
+        uploaded_ids.extend([download_id, move_id])
+        save_uploaded_ids(uploaded_ids)
+        print(f"Saved IDs to {UPLOADED_IDS_FILE}.")
 
         # Shortcut ya file ko 'Uploaded' folder mein move karne ki koshish
         try:
